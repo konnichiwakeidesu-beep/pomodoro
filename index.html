@@ -19,6 +19,9 @@
         body.forest-mode { background-color: var(--forest-bg); color: #dad7cd; }
         .container { display: flex; flex-direction: column; width: 100%; max-width: 500px; height: 100%; }
         
+        /* 統合された出陣ボタン */
+        #fetch-btn { display: none; } 
+
         .header-info { flex-shrink: 0; text-align: center; }
         #timer { font-size: 72px; font-weight: 200; margin: 0; color: var(--accent); letter-spacing: -2px; }
         body.forest-mode #timer { color: var(--forest-accent); }
@@ -41,6 +44,7 @@
         body.forest-mode .task-item { border-bottom-color: #4a6b53; }
 
         .footer-action { flex-shrink: 0; padding-bottom: 10px; width: 100%; }
+        .footer-action.active { display: block; }
         button#action-btn { 
             width: 100%; padding: 25px; font-size: 24px; cursor: pointer; 
             border: none; border-radius: 16px; font-weight: bold; color: white; transition: 0.3s;
@@ -56,15 +60,15 @@
         <div id="target-slot-name">READY</div>
         <div id="phase-name">ROPE</div>
         <div id="timer">00:00</div>
-        <div id="phase-msg">任務を同期して、出陣せよ。</div>
+        <div id="phase-msg">出陣ボタンを押して任務を同期せよ。</div>
     </div>
     <div id="main-content" class="content-area active">
         <div style="height:100%; display:flex; align-items:center; justify-content:center; color:#666; font-style:italic;">
             出陣ボタンで任務を同期。
         </div>
     </div>
-    <div class="footer-action">
-        <button id="action-btn" class="btn-start" onclick="handleAction()">任務同期 & 出陣</button>
+    <div class="footer-action active">
+        <button id="action-btn" class="btn-start" onclick="handleAction()">出陣 (START)</button>
     </div>
 </div>
 
@@ -107,16 +111,18 @@
             osc.start();
             osc.stop(audioCtx.currentTime + 0.5);
         } catch(e) {}
+        if (navigator.vibrate) navigator.vibrate([200, 100, 200]);
     }
 
-    function playSound(type) {
+    // 音量（customVolume）を指定できるように改良
+    function playSound(type, customVolume) {
         stopSound();
         try {
             initAudio();
             const bufferSize = 10 * audioCtx.sampleRate;
             const buffer = audioCtx.createBuffer(1, bufferSize, audioCtx.sampleRate);
             const output = buffer.getChannelData(0);
-            let lastOut = 0.0;
+            let lastOut = 0;
             for (let i = 0; i < bufferSize; i++) {
                 let white = Math.random() * 2 - 1;
                 output[i] = (lastOut + (0.02 * white)) / 1.02;
@@ -127,18 +133,21 @@
             noiseNode.buffer = buffer;
             noiseNode.loop = true;
             const gain = audioCtx.createGain();
-            
+
             if (type === 'fire') {
                 const filter = audioCtx.createBiquadFilter();
                 filter.type = 'lowpass';
                 filter.frequency.setValueAtTime(400, audioCtx.currentTime);
                 noiseNode.connect(filter);
                 filter.connect(gain);
-                gain.gain.setValueAtTime(0.12, audioCtx.currentTime);
+                let vol = customVolume !== undefined ? customVolume : 0.12;
+                gain.gain.setValueAtTime(vol, audioCtx.currentTime);
             } else {
                 noiseNode.connect(gain);
-                gain.gain.setValueAtTime(0.03, audioCtx.currentTime);
+                let vol = customVolume !== undefined ? customVolume : 0.03;
+                gain.gain.setValueAtTime(vol, audioCtx.currentTime);
             }
+            
             gain.connect(audioCtx.destination);
             noiseNode.start();
         } catch(e) {}
@@ -159,6 +168,7 @@
     function refreshDisplay() {
         const main = document.getElementById('main-content');
         main.innerHTML = ""; 
+        
         let listKey = "";
         if (currentPhaseIndex === 98) listKey = "レビュー";
         else if (currentPhaseIndex === 99) listKey = "休息のルーティン";
@@ -185,11 +195,15 @@
     async function handleAction() {
         initAudio();
         notifyUser(); 
+
         if (currentPhaseIndex === -1 && !pomoData) {
             document.getElementById('action-btn').textContent = "偵察中...";
             await fetchTasks();
             startNextPhase();
-        } else if (timerId) { 
+            return;
+        }
+
+        if (timerId) { 
             clearInterval(timerId);
             timerId = null;
             await reportCheckedTasks();
@@ -200,6 +214,7 @@
 
     function startNextPhase() {
         if (currentPhaseIndex === 99) { stopSound(); location.reload(); return; }
+
         currentPhaseIndex++;
         if (currentPhaseIndex >= phases.length) {
             currentPhaseIndex = -1; currentSlotIndex++;
@@ -207,12 +222,21 @@
             else { setupStandby(); refreshDisplay(); }
             return;
         }
+
         const p = phases[currentPhaseIndex];
         document.getElementById('phase-name').textContent = p.name;
         document.getElementById('phase-msg').textContent = p.msg;
         timeLeft = p.time;
-        if (p.name === "Rush") playSound('brown'); else stopSound();
+        
+        // 作業フェーズはデフォルトの音量(0.12)でブラウンノイズ
+        if (["Scout", "Rush", "Pass", "Knot"].includes(p.name)) {
+            playSound('brown'); 
+        } else {
+            stopSound();
+        }
+
         if (p.name === "Knot") fetchTasks(true);
+
         document.getElementById('action-btn').textContent = `${p.name}完了 (NEXT)`;
         document.getElementById('action-btn').className = "btn-next";
         refreshDisplay(); startTimer();
@@ -222,16 +246,24 @@
         document.body.classList.add('forest-mode'); 
         currentPhaseIndex = 98;
         document.getElementById('phase-name').textContent = "REVIEW";
+        document.getElementById('phase-msg').textContent = "戦果をチェックせよ。";
         timeLeft = 15 * 60;
+        
+        // 【追記】レビュー時の音響発動
+        // ブラウンノイズをREST相当の大音量(0.12)で再生する
+        playSound('brown', 0.12);
+
         document.getElementById('action-btn').textContent = "振り返り完了";
         document.getElementById('action-btn').className = "btn-next";
         refreshDisplay(); startTimer();
     }
 
     function startForestRest() {
+        // デフォルト0.12の焚き火
         playSound('fire'); 
         currentPhaseIndex = 99; 
         document.getElementById('phase-name').textContent = "FOREST REST";
+        document.getElementById('phase-msg').textContent = "休息のルーティンをこなし、英気を養え。";
         timeLeft = 15 * 60;
         document.getElementById('action-btn').textContent = "休息終了 (EXIT)";
         document.getElementById('action-btn').className = "btn-start";
@@ -259,6 +291,15 @@
 
     async function reportCheckedTasks() {
         if (!pomoData) return;
+        
+        let slotName = "";
+        if (currentPhaseIndex === 98) slotName = "レビュー";
+        else if (currentPhaseIndex === 99) slotName = "休息のルーティン";
+        else slotName = slotKeys[currentSlotIndex];
+
+        // 軍律：休息のルーティン時は同期・削除を行わない
+        if (slotName === "休息のルーティン") return;
+
         const checks = document.querySelectorAll('.task-check:checked');
         for (let cb of Array.from(checks)) {
             const listKey = cb.getAttribute('data-list');
@@ -275,6 +316,7 @@
         document.getElementById('target-slot-name').textContent = "READY";
         document.getElementById('phase-name').textContent = "ROPE";
         document.getElementById('timer').textContent = "00:00";
+        document.getElementById('phase-msg').textContent = "出陣せよ。";
         const btn = document.getElementById('action-btn');
         btn.textContent = "次ポモ出陣 (START)"; btn.className = "btn-start";
     }
