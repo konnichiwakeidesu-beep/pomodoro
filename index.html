@@ -51,6 +51,29 @@
         }
         .btn-start { background: var(--primary-btn); }
         .btn-next { background: var(--success-btn); }
+
+        /* 合言葉の設定（歯車と入力欄） */
+        #settings-btn {
+            position: fixed; top: 8px; right: 8px; background: none; border: none;
+            color: #555; font-size: 22px; cursor: pointer; padding: 6px; line-height: 1;
+        }
+        .key-panel {
+            display: none; flex-shrink: 0; background: var(--card); border: 1px solid #333;
+            border-radius: 12px; padding: 12px; margin-bottom: 10px; font-size: 15px;
+        }
+        .key-panel.active { display: block; }
+        .key-panel form { display: flex; gap: 8px; margin-top: 8px; }
+        .key-panel input {
+            flex-grow: 1; min-width: 0; font-size: 16px; padding: 8px; border-radius: 8px;
+            border: 1px solid #444; background: #111; color: #e0e0e0;
+        }
+        .key-panel button {
+            font-size: 16px; padding: 8px 14px; border: none; border-radius: 8px;
+            background: var(--primary-btn); color: white; cursor: pointer;
+        }
+
+        /* 同期・記録の失敗を小さく表示（押すと消える） */
+        #status-msg { font-size: 12px; color: #ff9966; min-height: 1.2em; cursor: pointer; }
     </style>
 </head>
 <body>
@@ -61,6 +84,14 @@
         <div id="phase-name">ROPE</div>
         <div id="timer">00:00</div>
         <div id="phase-msg">出陣ボタンを押して任務を同期せよ。</div>
+        <div id="status-msg" onclick="clearStatus()"><span id="sync-status"></span> <span id="record-status"></span></div>
+    </div>
+    <div id="key-panel" class="key-panel">
+        <div id="key-panel-msg">合言葉を入れてください。</div>
+        <form onsubmit="submitKey(event)">
+            <input id="key-input" type="password" autocomplete="off" placeholder="合言葉">
+            <button type="submit">保存</button>
+        </form>
     </div>
     <div id="main-content" class="content-area active">
         <div style="height:100%; display:flex; align-items:center; justify-content:center; color:#666; font-style:italic;">
@@ -71,6 +102,7 @@
         <button id="action-btn" class="btn-start" onclick="handleAction()">出陣 (START)</button>
     </div>
 </div>
+<button id="settings-btn" onclick="toggleKeyPanel()" aria-label="合言葉の設定">⚙</button>
 
 <script>
     const GAS_URL = "https://script.google.com/macros/s/AKfycbwxdSKt2gETr_2mRV7sQ4RFKS7j_c79eBAJAX36t2bfEU_gyW0TDHi5hnPbH2VDBi46Jw/exec";
@@ -82,6 +114,40 @@
     let audioCtx = null;
     let noiseNode = null;
     let pomoData = null;
+    let recordFailures = 0;
+
+    // --- 合言葉（ブラウザに保存し、すべてのリクエストに付ける） ---
+    const KEY_STORAGE = "rope_key";
+    function getKey() { try { return localStorage.getItem(KEY_STORAGE) || ""; } catch (e) { return ""; } }
+    function saveKey(v) { try { localStorage.setItem(KEY_STORAGE, v); } catch (e) {} }
+    function gasUrl(params) {
+        const q = new URLSearchParams(Object.assign({}, params, { key: getKey() }));
+        return `${GAS_URL}?${q.toString()}`;
+    }
+
+    function showKeyPanel(msg) {
+        document.getElementById('key-panel-msg').textContent = msg || "合言葉を入れてください。";
+        document.getElementById('key-input').value = "";
+        document.getElementById('key-panel').classList.add('active');
+    }
+    function hideKeyPanel() { document.getElementById('key-panel').classList.remove('active'); }
+    function toggleKeyPanel() {
+        if (document.getElementById('key-panel').classList.contains('active')) hideKeyPanel();
+        else showKeyPanel("新しい合言葉を入れてください。");
+    }
+    function submitKey(ev) {
+        ev.preventDefault();
+        const v = document.getElementById('key-input').value.trim();
+        if (!v) return;
+        saveKey(v);
+        hideKeyPanel();
+        setSyncStatus("合言葉を保存しました");
+    }
+
+    // --- 小さな状態表示（警告ダイアログは出さない） ---
+    function setSyncStatus(text) { document.getElementById('sync-status').textContent = text; }
+    function setRecordStatus(text) { document.getElementById('record-status').textContent = text; }
+    function clearStatus() { recordFailures = 0; setSyncStatus(""); setRecordStatus(""); }
 
     const phases = [
         { name: "Scout", time: 1 * 60, msg: "解像度を上げよ。" },
@@ -157,12 +223,24 @@
         if (noiseNode) { try { noiseNode.stop(); } catch(e){} noiseNode = null; }
     }
 
-    async function fetchTasks(isAuto = false) {
+    // 戻り値: "ok" / "unauthorized" / "error"
+    async function fetchTasks() {
         try {
-            const res = await fetch(GAS_URL);
-            pomoData = await res.json();
+            const res = await fetch(gasUrl({}));
+            const data = await res.json();
+            if (data && data.ok === false) {
+                if (data.error === "unauthorized") {
+                    showKeyPanel("合言葉が違います。入れ直してください。");
+                    return "unauthorized";
+                }
+                setSyncStatus("⚠ 同期できず");
+                return "error";
+            }
+            pomoData = data;
+            setSyncStatus("");
             refreshDisplay();
-        } catch (e) { if(!isAuto) alert("同期失敗。"); }
+            return "ok";
+        } catch (e) { setSyncStatus("⚠ 同期できず（通信）"); return "error"; }
     }
 
     function refreshDisplay() {
@@ -197,8 +275,13 @@
         notifyUser(); 
 
         if (currentPhaseIndex === -1 && !pomoData) {
-            document.getElementById('action-btn').textContent = "偵察中...";
-            await fetchTasks();
+            const btn = document.getElementById('action-btn');
+            const label = btn.textContent;
+            if (!getKey()) { showKeyPanel(); return; }
+            btn.textContent = "偵察中...";
+            const result = await fetchTasks();
+            // 合言葉が違うときは出陣しない（入れ直してから押し直す）
+            if (result === "unauthorized") { btn.textContent = label; return; }
             startNextPhase();
             return;
         }
@@ -235,7 +318,7 @@
             stopSound();
         }
 
-        if (p.name === "Knot") fetchTasks(true);
+        if (p.name === "Knot") fetchTasks();
 
         document.getElementById('action-btn').textContent = `${p.name}完了 (NEXT)`;
         document.getElementById('action-btn').className = "btn-next";
@@ -303,13 +386,27 @@
         const checks = document.querySelectorAll('.task-check:checked');
         for (let cb of Array.from(checks)) {
             const listKey = cb.getAttribute('data-list');
-            const taskTitle = cb.nextElementSibling.textContent.trim();
             const taskId = cb.getAttribute('data-id');
-            const url = `${GAS_URL}?action=complete&slotName=${encodeURIComponent(listKey)}&taskTitle=${encodeURIComponent(taskTitle)}`;
-            fetch(url, { mode: 'no-cors' }); 
+            const listId = pomoData[listKey] ? pomoData[listKey].listId : null;
+            // 返事を待たずに次へ進む（タイマーを止めない）。結果はあとで小さく表示
+            sendComplete(listId, taskId);
             if (pomoData[listKey]) pomoData[listKey].tasks = pomoData[listKey].tasks.filter(t => t.id !== taskId);
             cb.closest('.task-item')?.remove();
         }
+    }
+
+    // ID で完了を送り、GAS の返事 {"ok":true} を確かめる
+    async function sendComplete(listId, taskId) {
+        try {
+            if (listId && taskId) {
+                const res = await fetch(gasUrl({ action: "complete", listId: listId, taskId: taskId }));
+                const data = await res.json();
+                if (data && data.ok === true) return;
+                if (data && data.error === "unauthorized") showKeyPanel("合言葉が違います。入れ直してください。");
+            }
+        } catch (e) {}
+        recordFailures++;
+        setRecordStatus(`⚠ 記録できず ${recordFailures}件（Googleタスクで直接完了に）`);
     }
 
     function setupStandby() {
@@ -320,6 +417,9 @@
         const btn = document.getElementById('action-btn');
         btn.textContent = "次ポモ出陣 (START)"; btn.className = "btn-start";
     }
+
+    // 初回起動で合言葉が未保存なら入力欄を出す
+    if (!getKey()) showKeyPanel();
 </script>
 </body>
 </html>
