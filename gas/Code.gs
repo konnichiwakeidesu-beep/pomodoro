@@ -18,6 +18,11 @@ function doGet(e) {
       return completeTask_(params.listId, params.taskId);
     }
 
+    // --- 周の始まり：定例を未完了へ戻す ---
+    if (params.action === "reset") {
+      return resetRegulars_();
+    }
+
     // --- 任務同期（データ読み込み） ---
     return json_(loadTargetLists_());
   } catch (err) {
@@ -43,6 +48,27 @@ function completeTask_(listId, taskId) {
   }
   Tasks.Tasks.patch({ status: "completed" }, listId, taskId);
   return json_({ ok: true });
+}
+
+// 定例タスク：2桁の数字＋ピリオドで始まる（例「01.〇〇をする」）
+const REGULAR_TITLE = /^\d{2}\./;
+
+// 6つのリストの完了済みの定例だけを未完了に戻し、戻した件数を返す。
+// 日付で始まるタスクなど、それ以外には触らない。
+function resetRegulars_() {
+  const allLists = getAllTaskLists_();
+  let count = 0;
+  TARGET_LISTS.forEach(name => {
+    const list = allLists.find(l => l.title === name);
+    if (!list) return;
+    getAllTasks_(list.id, { showCompleted: true, showHidden: true }).forEach(t => {
+      if (t.status === "completed" && REGULAR_TITLE.test(t.title || "")) {
+        Tasks.Tasks.patch({ status: "needsAction", completed: null }, list.id, t.id);
+        count++;
+      }
+    });
+  });
+  return json_({ ok: true, reset: count });
 }
 
 function loadTargetLists_() {
@@ -82,10 +108,15 @@ function getAllTaskLists_() {
 
 // 1つのリストの未完了タスクを最後まで読む
 function getAllActiveTasks_(listId) {
+  return getAllTasks_(listId, { showCompleted: false });
+}
+
+// 1つのリストのタスクを、指定の条件で最後まで読む
+function getAllTasks_(listId, extraOptions) {
   const tasks = [];
   let pageToken = null;
   do {
-    const options = { maxResults: 100, showCompleted: false };
+    const options = Object.assign({ maxResults: 100 }, extraOptions);
     if (pageToken) options.pageToken = pageToken;
     const res = Tasks.Tasks.list(listId, options);
     if (res.items) tasks.push(...res.items);

@@ -236,6 +236,21 @@
         });
     }
 
+    // 周の始まりに、完了済みの定例を未完了へ戻す（GAS の action=reset）
+    // 戻り値: 戻した件数 / "unauthorized" / "error"
+    async function resetRegulars() {
+        try {
+            const res = await fetch(gasUrl({ action: "reset" }));
+            const data = await res.json();
+            if (data && data.ok === true) return typeof data.reset === "number" ? data.reset : 0;
+            if (data && data.error === "unauthorized") {
+                showKeyPanel("合言葉が違います。入れ直してください。");
+                return "unauthorized";
+            }
+        } catch (e) {}
+        return "error";
+    }
+
     // 戻り値: "ok" / "unauthorized" / "error"
     async function fetchTasks() {
         try {
@@ -293,9 +308,16 @@
             const label = btn.textContent;
             if (!getKey()) { showKeyPanel(); return; }
             btn.textContent = "偵察中...";
-            const result = await fetchTasks();
+            // 周の始まり：定例を未完了へ戻してから読み込む（失敗しても周は止めない）
+            const resetResult = await resetRegulars();
             // 合言葉が違うときは出陣しない（入れ直してから押し直す）
+            if (resetResult === "unauthorized") { btn.textContent = label; return; }
+            const result = await fetchTasks();
             if (result === "unauthorized") { btn.textContent = label; return; }
+            if (result === "ok") {
+                if (resetResult === "error") setSyncStatus("⚠ 定例を戻せず");
+                else if (resetResult > 0) setSyncStatus(`↺ 定例 ${resetResult}件を戻しました`);
+            }
             startNextPhase();
             return;
         }
