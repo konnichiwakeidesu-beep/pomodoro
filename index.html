@@ -223,6 +223,19 @@
         if (noiseNode) { try { noiseNode.stop(); } catch(e){} noiseNode = null; }
     }
 
+    // 各リストのタスクをタイトルの昇順に並べる。
+    // 記号を無視しない単純な文字比較（localeCompare は記号を無視することがあるので使わない）
+    function sortTasksByTitle(data) {
+        Object.keys(data).forEach(name => {
+            const list = data[name];
+            if (!list || !Array.isArray(list.tasks)) return;
+            list.tasks.sort((a, b) => {
+                const x = a.title || "", y = b.title || "";
+                return x < y ? -1 : x > y ? 1 : 0;
+            });
+        });
+    }
+
     // 戻り値: "ok" / "unauthorized" / "error"
     async function fetchTasks() {
         try {
@@ -236,6 +249,7 @@
                 setSyncStatus("⚠ 同期できず");
                 return "error";
             }
+            sortTasksByTitle(data);
             pomoData = data;
             setSyncStatus("");
             refreshDisplay();

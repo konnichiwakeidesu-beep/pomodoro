@@ -55,12 +55,8 @@ function loadTargetLists_() {
       result[name] = { listId: null, tasks: [] };
       return;
     }
-    // 未完了タスクを Google Tasks 上の並び順(position)で整列
+    // 未完了タスクだけを返す（並べ替えは画面側でタイトル順に行う）
     const activeTasks = getAllActiveTasks_(list.id).filter(t => t.status !== "completed");
-    activeTasks.sort((a, b) => {
-      if (!a.position || !b.position) return 0;
-      return a.position.localeCompare(b.position);
-    });
     result[name] = {
       listId: list.id,
       tasks: activeTasks.map(t => ({ id: t.id, title: t.title, notes: t.notes || "" }))
