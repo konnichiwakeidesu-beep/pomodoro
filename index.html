@@ -206,11 +206,11 @@
                 filter.frequency.setValueAtTime(400, audioCtx.currentTime);
                 noiseNode.connect(filter);
                 filter.connect(gain);
-                let vol = customVolume !== undefined ? customVolume : 0.12;
+                let vol = customVolume !== undefined ? customVolume : 0.3;
                 gain.gain.setValueAtTime(vol, audioCtx.currentTime);
             } else {
                 noiseNode.connect(gain);
-                let vol = customVolume !== undefined ? customVolume : 0.03;
+                let vol = customVolume !== undefined ? customVolume : 0.15;
                 gain.gain.setValueAtTime(vol, audioCtx.currentTime);
             }
             
@@ -311,7 +311,7 @@
         document.getElementById('phase-msg').textContent = p.msg;
         timeLeft = p.time;
         
-        // 作業フェーズはデフォルトの音量(0.12)でブラウンノイズ
+        // 作業フェーズはデフォルトの音量(0.15)でブラウンノイズ
         if (["Scout", "Rush", "Pass", "Knot"].includes(p.name)) {
             playSound('brown'); 
         } else {
@@ -333,8 +333,8 @@
         timeLeft = 15 * 60;
         
         // 【追記】レビュー時の音響発動
-        // ブラウンノイズをREST相当の大音量(0.12)で再生する
-        playSound('brown', 0.12);
+        // ブラウンノイズをREST相当の大音量(0.3)で再生する
+        playSound('brown', 0.3);
 
         document.getElementById('action-btn').textContent = "振り返り完了";
         document.getElementById('action-btn').className = "btn-next";
@@ -342,7 +342,7 @@
     }
 
     function startForestRest() {
-        // デフォルト0.12の焚き火
+        // デフォルト0.3の焚き火
         playSound('fire'); 
         currentPhaseIndex = 99; 
         document.getElementById('phase-name').textContent = "FOREST REST";
