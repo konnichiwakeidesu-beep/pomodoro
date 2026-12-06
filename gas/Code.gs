@@ -3,6 +3,10 @@
 // 合言葉は「プロジェクトの設定 → スクリプト プロパティ」の ROPE_KEY に設定する（値はここに書かない）。
 
 const TARGET_LISTS = ["ポモ①", "ポモ②", "ポモ③", "ポモ④", "レビュー", "休息のルーティン"];
+const INBOX_LIST = "INBOX";
+
+// デプロイの確認用。GAS を変えたら日付を更新し、?action=version で新しい版が動いているか確かめる
+const VERSION = "2026-12-07";
 
 function doGet(e) {
   const params = (e && e.parameter) || {};
@@ -16,6 +20,16 @@ function doGet(e) {
     // --- タスク完了の報告（ID で指定） ---
     if (params.action === "complete") {
       return completeTask_(params.listId, params.taskId);
+    }
+
+    // --- デプロイの確認 ---
+    if (params.action === "version") {
+      return json_({ ok: true, version: VERSION });
+    }
+
+    // --- レビューの始まり：INBOX の未完了タスクの ID だけを返す ---
+    if (params.action === "inbox") {
+      return inboxIds_();
     }
 
     // --- 周の始まり：定例を未完了へ戻す ---
@@ -68,7 +82,17 @@ function resetRegulars_() {
       }
     });
   });
-  return json_({ ok: true, reset: count });
+  return json_({ ok: true, reset: count, version: VERSION });
+}
+
+// INBOX の未完了タスクの ID だけを返す（タイトルやメモは受け取らず、返さない）。
+// レビューの始まりにだけ呼ばれる（周の途中では読まない）。
+function inboxIds_() {
+  const list = getAllTaskLists_().find(l => l.title === INBOX_LIST);
+  if (!list) return json_({ ok: false, error: "inbox not found", version: VERSION });
+  const tasks = getAllTasks_(list.id, { showCompleted: false, fields: "items(id,status),nextPageToken" });
+  const ids = tasks.filter(t => t.status !== "completed").map(t => t.id);
+  return json_({ ok: true, version: VERSION, ids: ids });
 }
 
 function loadTargetLists_() {

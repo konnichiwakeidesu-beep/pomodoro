@@ -80,6 +80,8 @@
         }
 
         /* 同期・記録の失敗を小さく表示（押すと消える） */
+        #inbox-info { font-size: 14px; color: #888; min-height: 0; margin-top: 4px; }
+        body.forest-mode #inbox-info { color: #c8d5b9; }
         #status-msg { font-size: 12px; color: #ff9966; min-height: 1.2em; cursor: pointer; }
     </style>
 </head>
@@ -92,6 +94,7 @@
         <div id="phase-name">ROPE</div>
         <div id="timer">00:00</div>
         <div id="phase-msg">出陣ボタンを押して任務を同期せよ。</div>
+        <div id="inbox-info"></div>
         <div id="status-msg" onclick="clearStatus()"><span id="sync-status"></span> <span id="record-status"></span></div>
     </div>
     <div id="key-panel" class="key-panel">
@@ -124,6 +127,7 @@
     let checkedTasks = [];    // チェックしたタスク [{ list, listId, id }]
     let needTaskSync = false; // Clean に入った（Knot が終わった）のでタスクを読み直す
     let starting = false;     // 周の始まりの通信中
+    let needInboxCount = false; // レビューに入ったので INBOX の件数を読む
     let audioCtx = null;
     let noiseNode = null;
     let pomoData = null;
@@ -579,6 +583,7 @@
     function startGrandReview(startAt) {
         currentPhaseIndex = 98;
         phaseEndsAt = startAt + phaseMs(98);
+        needInboxCount = true; // レビューの始まり（周の切れ目）でだけ INBOX を読む
         renderPhaseUI(); saveState();
     }
 
@@ -605,6 +610,7 @@
         const phaseName = document.getElementById('phase-name');
         const phaseMsg = document.getElementById('phase-msg');
         document.body.classList.toggle('forest-mode', currentPhaseIndex === 98 || currentPhaseIndex === 99);
+        if (currentPhaseIndex !== 98) document.getElementById('inbox-info').textContent = "";
         if (!inCycle) {
             document.getElementById('target-slot-name').textContent = "READY";
             phaseName.textContent = "ROPE";
@@ -664,6 +670,10 @@
             else startNextPhase(endedAt);
         }
         if (advanced) { notifyUser(); applySound(); }
+        if (needInboxCount) {
+            needInboxCount = false;
+            if (inCycle && currentPhaseIndex === 98) loadInboxCount();
+        }
         if (needTaskSync) {
             needTaskSync = false;
             if (inCycle) { retryPending(); fetchTasks(); }
@@ -675,6 +685,38 @@
         const left = phaseEndsAt === null ? 0 : Math.max(0, Math.ceil((phaseEndsAt - Date.now()) / 1000));
         let m = Math.floor(left / 60); let s = left % 60;
         document.getElementById('timer').textContent = `${m.toString().padStart(2,'0')}:${s.toString().padStart(2,'0')}`;
+    }
+
+    // --- レビューで INBOX の件数を見せる ---
+    // 前回のレビューで INBOX にあったタスクの ID を覚え、今回初めて見る ID を「新しく」と数える。
+    // 覚えるのは ID だけ（タスク名は保存しない）。同じ周のうちに読み直したときは、前回のレビューの記録と比べる。
+    const INBOX_STORAGE = "rope_inbox";
+    async function loadInboxCount() {
+        const el = document.getElementById('inbox-info');
+        el.textContent = "INBOX を確認中…";
+        let data = null;
+        try { data = await gasFetchJson({ action: "inbox" }); } catch (e) {}
+        if (data && data.error === "unauthorized") showKeyPanel("合言葉が違います。入れ直してください。");
+        if (!data || data.ok !== true || !Array.isArray(data.ids)) {
+            if (currentPhaseIndex === 98) el.textContent = "INBOX を読めず";
+            return;
+        }
+        const ids = data.ids;
+        const cycleKey = `${cycleDate}#${cycleCount}`;
+        let saved = null;
+        try { saved = JSON.parse(localStorage.getItem(INBOX_STORAGE) || "null"); } catch (e) {}
+        let prev = null;
+        if (saved && saved.cycle === cycleKey) prev = Array.isArray(saved.prevSeen) ? saved.prevSeen : null;
+        else if (saved && Array.isArray(saved.seen)) prev = saved.seen;
+        try { localStorage.setItem(INBOX_STORAGE, JSON.stringify({ cycle: cycleKey, prevSeen: prev, seen: ids })); } catch (e) {}
+        if (currentPhaseIndex !== 98) return; // もうレビューを抜けていたら表示しない
+        let text = `INBOX：未処理 ${ids.length}件`;
+        if (prev) {
+            const before = new Set(prev);
+            const fresh = ids.filter(id => !before.has(id)).length;
+            text += `（前回のレビューから新しく ${fresh}件）`;
+        }
+        el.textContent = text;
     }
 
     // チェックしたタスクの完了を送る（返事は待たない）。休息のルーティンは記録しない
@@ -738,6 +780,7 @@
         phaseEndsAt = typeof s.endsAt === "number" ? s.endsAt : null;
         standbySince = typeof s.standbySince === "number" ? s.standbySince : null;
         checkedTasks = Array.isArray(s.checked) ? s.checked.filter(c => c && c.id) : [];
+        if (currentPhaseIndex === 98) needInboxCount = true; // レビューの途中なら INBOX を読み直す
         renderPhaseUI();
         tick();          // 閉じていた間に過ぎた段階を進める
         fetchTasks();    // タスクは Googleタスクから読み直す（6つのリストだけ。INBOX は読まない）
