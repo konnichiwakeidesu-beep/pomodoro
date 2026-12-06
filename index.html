@@ -122,7 +122,7 @@
     let inCycle = false;      // 周の途中かどうか
     let cycleDate = "";       // 周を始めた日（YYYY-MM-DD）
     let checkedTasks = [];    // チェックしたタスク [{ list, listId, id }]
-    let needTaskSync = false; // Knot に入ったのでタスクを読み直す
+    let needTaskSync = false; // Clean に入った（Knot が終わった）のでタスクを読み直す
     let starting = false;     // 周の始まりの通信中
     let audioCtx = null;
     let noiseNode = null;
@@ -512,7 +512,8 @@
             return;
         }
         phaseEndsAt = startAt + phaseMs(currentPhaseIndex);
-        if (phases[currentPhaseIndex].name === "Knot") needTaskSync = true;
+        // Knot で登録・移動したタスクを次のポモに反映するため、Knot の終わり（Clean の始まり）に読み直す
+        if (phases[currentPhaseIndex].name === "Clean") needTaskSync = true;
         renderPhaseUI(); saveState();
     }
 
