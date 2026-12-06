@@ -127,7 +127,7 @@
     let audioCtx = null;
     let noiseNode = null;
     let pomoData = null;
-    let recordFailures = 0;
+    let recordFailures = 0;   // 送り直しをあきらめた完了の数
 
     // --- 合言葉（ブラウザに保存し、すべてのリクエストに付ける） ---
     const KEY_STORAGE = "rope_key";
@@ -218,7 +218,53 @@
     // --- 小さな状態表示（警告ダイアログは出さない） ---
     function setSyncStatus(text) { document.getElementById('sync-status').textContent = text; }
     function setRecordStatus(text) { document.getElementById('record-status').textContent = text; }
+    // 押すと表示だけ消える（送り直し待ちの控えは残り、送り直しも続く）
     function clearStatus() { recordFailures = 0; setSyncStatus(""); setRecordStatus(""); }
+    function updateRecordStatus() {
+        const parts = [];
+        if (pendingCompletes.length > 0) parts.push(`⚠ 未送信 ${pendingCompletes.length}件（あとで送り直します）`);
+        if (recordFailures > 0) parts.push(`⚠ 記録できず ${recordFailures}件（Googleタスクで直接完了に）`);
+        setRecordStatus(parts.join(" "));
+    }
+
+    // --- 送れなかった完了の控え（ブラウザに保存し、あとで送り直す） ---
+    // 控えるのはリストの ID・タスクの ID・定例かどうかだけ。タスク名は保存しない。
+    const PENDING_STORAGE = "rope_pending";
+    const REGULAR_TITLE = /^\d{2}\./; // 定例：2桁の数字＋ピリオドで始まる（GAS と同じ決まり）
+    function loadPending() {
+        try {
+            const a = JSON.parse(localStorage.getItem(PENDING_STORAGE) || "[]");
+            return Array.isArray(a) ? a.filter(e => e && e.listId && e.id) : [];
+        } catch (e) { return []; }
+    }
+    function savePending() {
+        try {
+            if (pendingCompletes.length === 0) localStorage.removeItem(PENDING_STORAGE);
+            else localStorage.setItem(PENDING_STORAGE, JSON.stringify(pendingCompletes));
+        } catch (e) {}
+    }
+    let pendingCompletes = loadPending();
+    const sendingIds = new Set(); // 送信中（同じ完了を二重に送らない）
+    function isPending(taskId) { return pendingCompletes.some(e => e.id === taskId); }
+    function addPending(entry) {
+        if (!isPending(entry.id)) pendingCompletes.push({ listId: entry.listId, id: entry.id, regular: !!entry.regular });
+        savePending(); updateRecordStatus();
+    }
+    function removePending(taskId) {
+        pendingCompletes = pendingCompletes.filter(e => e.id !== taskId);
+        savePending(); updateRecordStatus();
+    }
+    // 控えを送り直す（返事は待たない）
+    function retryPending() {
+        pendingCompletes.forEach(e => sendComplete(e));
+    }
+    // 周の始まり：前の周の定例の控えは捨てる。
+    // （送れても、この直後に定例は未完了へ戻る。逆に戻したあとに送ると、新しい周の定例が最初から完了になってしまう）
+    // 日付で始まる単発のタスクは本当の完了なので、送れるまで送り直す。
+    function dropRegularPending() {
+        pendingCompletes = pendingCompletes.filter(e => !e.regular);
+        savePending(); updateRecordStatus();
+    }
 
     const phases = [
         { name: "Scout", time: 1 * 60, msg: "解像度を上げよ。" },
@@ -341,6 +387,10 @@
                 return "error";
             }
             sortTasksByTitle(data);
+            // 送り直し待ちのタスクは、Googleタスクではまだ未完了なので、一覧に出さない
+            Object.keys(data).forEach(k => {
+                if (data[k] && Array.isArray(data[k].tasks)) data[k].tasks = data[k].tasks.filter(t => !isPending(t.id));
+            });
             pomoData = data;
             setSyncStatus("");
             refreshDisplay();
@@ -431,8 +481,10 @@
     function setChecked(listKey, taskId, on) {
         checkedTasks = checkedTasks.filter(c => c.id !== taskId);
         if (on) {
-            const listId = pomoData && pomoData[listKey] ? pomoData[listKey].listId : null;
-            checkedTasks.push({ list: listKey, listId: listId, id: taskId });
+            const list = pomoData && pomoData[listKey] ? pomoData[listKey] : null;
+            const task = list ? list.tasks.find(t => t.id === taskId) : null;
+            checkedTasks.push({ list: listKey, listId: list ? list.listId : null, id: taskId,
+                                regular: REGULAR_TITLE.test((task && task.title) || "") });
         }
         saveState();
     }
@@ -459,6 +511,8 @@
             starting = true;
             btn.textContent = "偵察中...";
             // 定例を未完了へ戻してから読み込む（失敗しても周は止めない）
+            dropRegularPending();
+            retryPending();
             const resetResult = await resetRegulars();
             // 合言葉が違うときは出陣しない（入れ直してから押し直す）
             if (resetResult === "unauthorized") { starting = false; btn.textContent = label; return; }
@@ -609,7 +663,7 @@
         if (advanced) { notifyUser(); applySound(); }
         if (needTaskSync) {
             needTaskSync = false;
-            if (inCycle) fetchTasks();
+            if (inCycle) { retryPending(); fetchTasks(); }
         }
         updateDisplay();
     }
@@ -627,23 +681,34 @@
         checkedTasks = [];
         toSend.forEach(c => {
             // 返事を待たずに次へ進む（タイマーを止めない）。結果はあとで小さく表示
-            sendComplete(c.listId, c.id);
+            sendComplete({ listId: c.listId, id: c.id, regular: c.regular });
             if (pomoData && pomoData[c.list]) pomoData[c.list].tasks = pomoData[c.list].tasks.filter(t => t.id !== c.id);
         });
         saveState();
     }
 
-    // ID で完了を送り、GAS の返事 {"ok":true} を確かめる
-    async function sendComplete(listId, taskId) {
+    // ID で完了を送り、GAS の返事 {"ok":true} を確かめる。
+    // 通信の失敗・合言葉の違い → 控えて、あとで送り直す。
+    // GAS が「できない」と答えた（タスクが消されたなど）→ 何度送っても失敗するので、控えから外して「記録できず」に数える。
+    async function sendComplete(entry) {
+        if (!entry.listId || !entry.id) { recordFailures++; updateRecordStatus(); return; }
+        if (sendingIds.has(entry.id)) return;
+        sendingIds.add(entry.id);
         try {
-            if (listId && taskId) {
-                const data = await gasFetchJson({ action: "complete", listId: listId, taskId: taskId });
-                if (data && data.ok === true) return;
-                if (data && data.error === "unauthorized") showKeyPanel("合言葉が違います。入れ直してください。");
+            const data = await gasFetchJson({ action: "complete", listId: entry.listId, taskId: entry.id });
+            if (data && data.ok === true) { removePending(entry.id); return; }
+            if (data && data.error === "unauthorized") {
+                showKeyPanel("合言葉が違います。入れ直してください。");
+                addPending(entry);
+                return;
             }
-        } catch (e) {}
-        recordFailures++;
-        setRecordStatus(`⚠ 記録できず ${recordFailures}件（Googleタスクで直接完了に）`);
+            removePending(entry.id);
+            recordFailures++; updateRecordStatus();
+        } catch (e) {
+            addPending(entry);
+        } finally {
+            sendingIds.delete(entry.id);
+        }
     }
 
     function setupStandby() {
@@ -679,6 +744,10 @@
             initAudio(); applySound();
         });
     })();
+
+    // 開いたとき、送れなかった完了があれば送り直す
+    updateRecordStatus();
+    retryPending();
 
     setInterval(tick, 1000);
     // 画面に戻ったら、すぐに時計を合わせる
