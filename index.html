@@ -191,6 +191,8 @@
             let lastOut = 0;
             for (let i = 0; i < bufferSize; i++) {
                 let white = Math.random() * 2 - 1;
+                // ホワイトノイズはそのまま使う（全部の高さの音を均等に含む）
+                if (type === 'white') { output[i] = white; continue; }
                 output[i] = (lastOut + (0.02 * white)) / 1.02;
                 lastOut = output[i];
                 output[i] *= 3.5;
@@ -207,6 +209,11 @@
                 noiseNode.connect(filter);
                 filter.connect(gain);
                 let vol = customVolume !== undefined ? customVolume : 0.3;
+                gain.gain.setValueAtTime(vol, audioCtx.currentTime);
+            } else if (type === 'white') {
+                // ホワイトノイズは同じ数字でもブラウンノイズより大きく聞こえるので小さめ
+                noiseNode.connect(gain);
+                let vol = customVolume !== undefined ? customVolume : 0.05;
                 gain.gain.setValueAtTime(vol, audioCtx.currentTime);
             } else {
                 noiseNode.connect(gain);
@@ -338,7 +345,7 @@
         if (currentPhaseIndex >= phases.length) {
             currentPhaseIndex = -1; currentSlotIndex++;
             if (currentSlotIndex >= slotKeys.length) startGrandReview(); 
-            else { setupStandby(); refreshDisplay(); }
+            else { stopSound(); setupStandby(); refreshDisplay(); }
             return;
         }
 
@@ -348,8 +355,11 @@
         timeLeft = p.time;
         
         // 作業フェーズはデフォルトの音量(0.15)でブラウンノイズ
+        // Clean・Brief はホワイトノイズ(0.05)
         if (["Scout", "Rush", "Pass", "Knot"].includes(p.name)) {
-            playSound('brown'); 
+            playSound('brown');
+        } else if (["Clean", "Brief"].includes(p.name)) {
+            playSound('white', 0.05);
         } else {
             stopSound();
         }
@@ -369,8 +379,8 @@
         timeLeft = 15 * 60;
         
         // 【追記】レビュー時の音響発動
-        // ブラウンノイズをREST相当の大音量(0.3)で再生する
-        playSound('brown', 0.3);
+        // ホワイトノイズ(0.1)で再生する（ブラウンノイズ0.3とほぼ同じ大きさに聞こえる値）
+        playSound('white', 0.1);
 
         document.getElementById('action-btn').textContent = "振り返り完了";
         document.getElementById('action-btn').className = "btn-next";
