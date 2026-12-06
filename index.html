@@ -133,6 +133,20 @@
         return `${GAS_URL}?${q.toString()}`;
     }
 
+    // GAS に問い合わせ、返事（JSON）を返す。20秒たっても返事がなければ切り上げて失敗にする
+    // （電波が悪くても、出陣やタイマーを待たせないため）
+    const GAS_TIMEOUT_MS = 20000;
+    async function gasFetchJson(params) {
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), GAS_TIMEOUT_MS);
+        try {
+            const res = await fetch(gasUrl(params), { signal: ctrl.signal });
+            return await res.json();
+        } finally {
+            clearTimeout(timer);
+        }
+    }
+
     function showKeyPanel(msg) {
         document.getElementById('key-panel-msg').textContent = msg || "合言葉を入れてください。";
         document.getElementById('key-input').value = "";
@@ -299,8 +313,7 @@
     // 戻り値: 戻した件数 / "unauthorized" / "error"
     async function resetRegulars() {
         try {
-            const res = await fetch(gasUrl({ action: "reset" }));
-            const data = await res.json();
+            const data = await gasFetchJson({ action: "reset" });
             if (data && data.ok === true) return typeof data.reset === "number" ? data.reset : 0;
             if (data && data.error === "unauthorized") {
                 showKeyPanel("合言葉が違います。入れ直してください。");
@@ -313,8 +326,7 @@
     // 戻り値: "ok" / "unauthorized" / "error"
     async function fetchTasks() {
         try {
-            const res = await fetch(gasUrl({}));
-            const data = await res.json();
+            const data = await gasFetchJson({});
             if (data && data.ok === false) {
                 if (data.error === "unauthorized") {
                     showKeyPanel("合言葉が違います。入れ直してください。");
@@ -521,8 +533,7 @@
     async function sendComplete(listId, taskId) {
         try {
             if (listId && taskId) {
-                const res = await fetch(gasUrl({ action: "complete", listId: listId, taskId: taskId }));
-                const data = await res.json();
+                const data = await gasFetchJson({ action: "complete", listId: listId, taskId: taskId });
                 if (data && data.ok === true) return;
                 if (data && data.error === "unauthorized") showKeyPanel("合言葉が違います。入れ直してください。");
             }
