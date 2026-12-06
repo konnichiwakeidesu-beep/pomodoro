@@ -117,8 +117,13 @@
     const slotKeys = ["ポモ①", "ポモ②", "ポモ③", "ポモ④"];
     let currentSlotIndex = 0;
     let currentPhaseIndex = -1;
-    let timerId = null;
-    let timeLeft = 0;
+    let phaseEndsAt = null;   // 今の段階が終わる時刻（ミリ秒）。待機中は null
+    let standbySince = null;  // ポモ間の待機が始まった時刻
+    let inCycle = false;      // 周の途中かどうか
+    let cycleDate = "";       // 周を始めた日（YYYY-MM-DD）
+    let checkedTasks = [];    // チェックしたタスク [{ list, listId, id }]
+    let needTaskSync = false; // Knot に入ったのでタスクを読み直す
+    let starting = false;     // 周の始まりの通信中
     let audioCtx = null;
     let noiseNode = null;
     let pomoData = null;
@@ -167,7 +172,7 @@
     }
 
     // --- 周回数（その日の何周目か。ブラウザに { 日付, 周回数 } で保存） ---
-    // 中断して再読み込みした場合も、次の出陣で1つ増える（時間は巻き戻らない、という運用）
+    // 再読み込みしても増えない（進行状態から続きを再開する）
     const CYCLE_STORAGE = "rope_cycle";
     function todayStr() {
         const d = new Date();
@@ -373,6 +378,8 @@
             cb.className = "task-check";
             cb.setAttribute('data-id', task.id);
             cb.setAttribute('data-list', listKey);
+            cb.checked = isChecked(task.id);
+            cb.addEventListener('change', () => setChecked(listKey, task.id, cb.checked));
             const text = document.createElement('span');
             text.className = "task-text";
             const title = document.createElement('span');
@@ -393,140 +400,234 @@
         });
     }
 
+    // --- 進行状態（ブラウザに保存し、再読み込みやスリープのあとも続きから再開する） ---
+    // 保存するのは進行の情報とタスクの ID だけ。タスク名やメモは保存しない（正本は Googleタスク）。
+    // phase: -1=ポモ間の待機、0〜5=段階、98=レビュー、99=休息
+    const STATE_STORAGE = "rope_state";
+    const STANDBY_LIMIT_MS = 30 * 60 * 1000; // 待機がこれを超えたら、次の出陣はポモ④から
+    function saveState() {
+        try {
+            if (!inCycle) { localStorage.removeItem(STATE_STORAGE); return; }
+            localStorage.setItem(STATE_STORAGE, JSON.stringify({
+                date: cycleDate, slot: currentSlotIndex, phase: currentPhaseIndex,
+                endsAt: phaseEndsAt, standbySince: standbySince, checked: checkedTasks
+            }));
+        } catch (e) {}
+    }
+    function loadState() {
+        try {
+            const s = JSON.parse(localStorage.getItem(STATE_STORAGE) || "null");
+            if (!s || s.date !== todayStr()) { localStorage.removeItem(STATE_STORAGE); return null; } // 日付が変わったら捨てる
+            const okPhase = (s.phase >= -1 && s.phase < phases.length) || s.phase === 98 || s.phase === 99;
+            if (!Number.isInteger(s.slot) || s.slot < 0 || s.slot >= slotKeys.length || !okPhase) return null;
+            return s;
+        } catch (e) { return null; }
+    }
+
+    // チェックしたタスク（ID だけ）。段階の終わりに完了を送る
+    function isChecked(taskId) { return checkedTasks.some(c => c.id === taskId); }
+    function setChecked(listKey, taskId, on) {
+        checkedTasks = checkedTasks.filter(c => c.id !== taskId);
+        if (on) {
+            const listId = pomoData && pomoData[listKey] ? pomoData[listKey].listId : null;
+            checkedTasks.push({ list: listKey, listId: listId, id: taskId });
+        }
+        saveState();
+    }
+
+    // 段階の長さ（ミリ秒）
+    function phaseMs(index) {
+        if (index === 98 || index === 99) return 15 * 60 * 1000;
+        return phases[index].time * 1000;
+    }
+
     async function handleAction() {
         initAudio();
-        notifyUser(); 
+        notifyUser();
+        if (starting) return; // 通信中の二度押しを無視
 
-        if (currentPhaseIndex === -1 && !pomoData) {
+        // 前の日の周が残っていたら、新しい日として始める
+        if (inCycle && cycleDate !== todayStr()) resetToInitial();
+
+        // --- 周の始まり ---
+        if (!inCycle) {
             const btn = document.getElementById('action-btn');
             const label = btn.textContent;
             if (!getKey()) { showKeyPanel(); return; }
+            starting = true;
             btn.textContent = "偵察中...";
-            // 周の始まり：定例を未完了へ戻してから読み込む（失敗しても周は止めない）
+            // 定例を未完了へ戻してから読み込む（失敗しても周は止めない）
             const resetResult = await resetRegulars();
             // 合言葉が違うときは出陣しない（入れ直してから押し直す）
-            if (resetResult === "unauthorized") { btn.textContent = label; return; }
+            if (resetResult === "unauthorized") { starting = false; btn.textContent = label; return; }
             const result = await fetchTasks();
+            starting = false;
             if (result === "unauthorized") { btn.textContent = label; return; }
             if (result === "ok") {
                 if (resetResult === "error") setSyncStatus("⚠ 定例を戻せず");
                 else if (resetResult > 0) setSyncStatus(`↺ 定例 ${resetResult}件を戻しました`);
             }
+            inCycle = true;
+            cycleDate = todayStr();
+            currentSlotIndex = 0;
+            currentPhaseIndex = -1;
+            checkedTasks = [];
             startNewCycle();
-            startNextPhase();
+            startNextPhase(Date.now());
+            applySound();
             return;
         }
 
-        if (timerId) { 
-            clearInterval(timerId);
-            timerId = null;
-            await reportCheckedTasks();
-            if (currentPhaseIndex === 98) startForestRest();
-            else startNextPhase();
-        } else startNextPhase();
+        // --- 休息の終わり：最初の待機画面に戻る（再読み込みはしない） ---
+        if (currentPhaseIndex === 99) { resetToInitial(); return; }
+
+        // --- ポモ間の待機から出陣 ---
+        if (currentPhaseIndex === -1) {
+            // 30分を超えて空いたら、残りのポモを飛ばしてポモ④から（ポモ④とレビューで周を閉じる）
+            if (standbySince && Date.now() - standbySince > STANDBY_LIMIT_MS && currentSlotIndex < slotKeys.length - 1) {
+                currentSlotIndex = slotKeys.length - 1;
+                setSyncStatus("⏭ 30分以上空いたため、ポモ④から");
+            }
+            startNextPhase(Date.now());
+            applySound();
+            return;
+        }
+
+        // --- 段階を早めに終える（NEXT） ---
+        reportCheckedTasks();
+        if (currentPhaseIndex === 98) startForestRest(Date.now());
+        else startNextPhase(Date.now());
+        applySound();
     }
 
-    function startNextPhase() {
-        if (currentPhaseIndex === 99) { stopSound(); location.reload(); return; }
-
+    // 次の段階へ。startAt は次の段階が始まった時刻（スリープ中に過ぎた段階は、前の段階の終わった時刻から数える）
+    function startNextPhase(startAt) {
         currentPhaseIndex++;
         if (currentPhaseIndex >= phases.length) {
             currentPhaseIndex = -1; currentSlotIndex++;
-            if (currentSlotIndex >= slotKeys.length) startGrandReview(); 
-            else { stopSound(); setupStandby(); refreshDisplay(); }
+            if (currentSlotIndex >= slotKeys.length) { startGrandReview(startAt); return; }
+            phaseEndsAt = null;
+            standbySince = startAt;
+            renderPhaseUI(); saveState();
             return;
         }
-
-        const p = phases[currentPhaseIndex];
-        document.getElementById('phase-name').textContent = p.name;
-        document.getElementById('phase-msg').textContent = p.msg;
-        timeLeft = p.time;
-        
-        // 作業フェーズはデフォルトの音量(0.15)でブラウンノイズ
-        // Clean・Brief はホワイトノイズ(0.05)
-        if (["Scout", "Rush", "Pass", "Knot"].includes(p.name)) {
-            playSound('brown');
-        } else if (["Clean", "Brief"].includes(p.name)) {
-            playSound('white', 0.05);
-        } else {
-            stopSound();
-        }
-
-        if (p.name === "Knot") fetchTasks();
-
-        document.getElementById('action-btn').textContent = `${p.name}完了 (NEXT)`;
-        document.getElementById('action-btn').className = "btn-next";
-        refreshDisplay(); startTimer();
+        phaseEndsAt = startAt + phaseMs(currentPhaseIndex);
+        if (phases[currentPhaseIndex].name === "Knot") needTaskSync = true;
+        renderPhaseUI(); saveState();
     }
 
-    function startGrandReview() {
-        document.body.classList.add('forest-mode'); 
+    function startGrandReview(startAt) {
         currentPhaseIndex = 98;
-        document.getElementById('phase-name').textContent = "REVIEW";
-        document.getElementById('phase-msg').textContent = "戦果をチェックせよ。";
-        timeLeft = 15 * 60;
-        
-        // 【追記】レビュー時の音響発動
-        // ホワイトノイズ(0.1)で再生する（ブラウンノイズ0.3とほぼ同じ大きさに聞こえる値）
-        playSound('white', 0.1);
-
-        document.getElementById('action-btn').textContent = "振り返り完了";
-        document.getElementById('action-btn').className = "btn-next";
-        refreshDisplay(); startTimer();
+        phaseEndsAt = startAt + phaseMs(98);
+        renderPhaseUI(); saveState();
     }
 
-    function startForestRest() {
-        // デフォルト0.3の焚き火
-        playSound('fire'); 
-        currentPhaseIndex = 99; 
-        document.getElementById('phase-name').textContent = "FOREST REST";
-        document.getElementById('phase-msg').textContent = "休息のルーティンをこなし、英気を養え。";
-        timeLeft = 15 * 60;
-        document.getElementById('action-btn').textContent = "休息終了 (EXIT)";
-        document.getElementById('action-btn').className = "btn-start";
-        refreshDisplay(); startTimer();
+    function startForestRest(startAt) {
+        currentPhaseIndex = 99;
+        phaseEndsAt = startAt + phaseMs(99);
+        renderPhaseUI(); saveState();
     }
 
-    function startTimer() {
-        if (timerId) clearInterval(timerId);
+    // 最初の待機画面（周の外）に戻す。周回数はそのまま
+    function resetToInitial() {
+        stopSound();
+        inCycle = false; cycleDate = "";
+        currentSlotIndex = 0; currentPhaseIndex = -1;
+        phaseEndsAt = null; standbySince = null;
+        pomoData = null; checkedTasks = [];
+        clearStatus();
+        renderPhaseUI(); saveState();
+    }
+
+    // 今の状態に合わせて画面（段階名・ことば・ボタン・タスク）を描く
+    function renderPhaseUI() {
+        const btn = document.getElementById('action-btn');
+        const phaseName = document.getElementById('phase-name');
+        const phaseMsg = document.getElementById('phase-msg');
+        document.body.classList.toggle('forest-mode', currentPhaseIndex === 98 || currentPhaseIndex === 99);
+        if (!inCycle) {
+            document.getElementById('target-slot-name').textContent = "READY";
+            phaseName.textContent = "ROPE";
+            phaseMsg.textContent = "出陣ボタンを押して任務を同期せよ。";
+            btn.textContent = "出陣 (START)"; btn.className = "btn-start";
+            document.getElementById('main-content').innerHTML =
+                '<div style="height:100%; display:flex; align-items:center; justify-content:center; color:#666; font-style:italic;">出陣ボタンで任務を同期。</div>';
+            updateDisplay();
+            return;
+        }
+        if (currentPhaseIndex === -1) {
+            setupStandby();
+        } else if (currentPhaseIndex === 98) {
+            phaseName.textContent = "REVIEW";
+            phaseMsg.textContent = "戦果をチェックせよ。";
+            btn.textContent = "振り返り完了"; btn.className = "btn-next";
+        } else if (currentPhaseIndex === 99) {
+            phaseName.textContent = "FOREST REST";
+            phaseMsg.textContent = "休息のルーティンをこなし、英気を養え。";
+            btn.textContent = "休息終了 (EXIT)"; btn.className = "btn-start";
+        } else {
+            const p = phases[currentPhaseIndex];
+            phaseName.textContent = p.name;
+            phaseMsg.textContent = p.msg;
+            btn.textContent = `${p.name}完了 (NEXT)`; btn.className = "btn-next";
+        }
+        refreshDisplay();
         updateDisplay();
-        timerId = setInterval(() => {
-            timeLeft--; updateDisplay();
-            if (timeLeft <= 0) {
-                clearInterval(timerId); timerId = null; notifyUser(); 
-                if (currentPhaseIndex === 98) { reportCheckedTasks(); startForestRest(); }
-                else if (currentPhaseIndex === 99) {}
-                else { reportCheckedTasks(); startNextPhase(); }
+    }
+
+    // 今の段階に合った音を鳴らす
+    // Scout〜Knot：ブラウンノイズ 0.15 / Clean・Brief：ホワイトノイズ 0.05
+    // レビュー：ホワイトノイズ 0.1 / 休息：焚き火 0.3 / ポモ間の待機：無音
+    function applySound() {
+        if (!inCycle || currentPhaseIndex === -1) { stopSound(); return; }
+        if (currentPhaseIndex === 98) { playSound('white', 0.1); return; }
+        if (currentPhaseIndex === 99) { playSound('fire'); return; }
+        const name = phases[currentPhaseIndex].name;
+        if (["Scout", "Rush", "Pass", "Knot"].includes(name)) playSound('brown');
+        else playSound('white', 0.05);
+    }
+
+    // 時計：終わる時刻と今の時刻の差で残りを出す（スリープや裏に回っても遅れない）。
+    // 終わる時刻を過ぎていたら、過ぎた段階を実際の時刻どおりに進める。
+    function tick() {
+        let advanced = false;
+        while (inCycle && phaseEndsAt !== null && Date.now() >= phaseEndsAt) {
+            advanced = true;
+            const endedAt = phaseEndsAt;
+            if (currentPhaseIndex === 99) {
+                // 休息の時間が終わっても、休息終了を押すまでそのまま
+                phaseEndsAt = null; saveState();
+                break;
             }
-        }, 1000);
+            reportCheckedTasks();
+            if (currentPhaseIndex === 98) startForestRest(endedAt);
+            else startNextPhase(endedAt);
+        }
+        if (advanced) { notifyUser(); applySound(); }
+        if (needTaskSync) {
+            needTaskSync = false;
+            if (inCycle) fetchTasks();
+        }
+        updateDisplay();
     }
 
     function updateDisplay() {
-        let m = Math.floor(timeLeft / 60); let s = timeLeft % 60;
+        const left = phaseEndsAt === null ? 0 : Math.max(0, Math.ceil((phaseEndsAt - Date.now()) / 1000));
+        let m = Math.floor(left / 60); let s = left % 60;
         document.getElementById('timer').textContent = `${m.toString().padStart(2,'0')}:${s.toString().padStart(2,'0')}`;
     }
 
-    async function reportCheckedTasks() {
-        if (!pomoData) return;
-        
-        let slotName = "";
-        if (currentPhaseIndex === 98) slotName = "レビュー";
-        else if (currentPhaseIndex === 99) slotName = "休息のルーティン";
-        else slotName = slotKeys[currentSlotIndex];
-
-        // 軍律：休息のルーティン時は同期・削除を行わない
-        if (slotName === "休息のルーティン") return;
-
-        const checks = document.querySelectorAll('.task-check:checked');
-        for (let cb of Array.from(checks)) {
-            const listKey = cb.getAttribute('data-list');
-            const taskId = cb.getAttribute('data-id');
-            const listId = pomoData[listKey] ? pomoData[listKey].listId : null;
+    // チェックしたタスクの完了を送る（返事は待たない）。休息のルーティンは記録しない
+    function reportCheckedTasks() {
+        if (currentPhaseIndex === 99) return;
+        const toSend = checkedTasks;
+        checkedTasks = [];
+        toSend.forEach(c => {
             // 返事を待たずに次へ進む（タイマーを止めない）。結果はあとで小さく表示
-            sendComplete(listId, taskId);
-            if (pomoData[listKey]) pomoData[listKey].tasks = pomoData[listKey].tasks.filter(t => t.id !== taskId);
-            cb.closest('.task-item')?.remove();
-        }
+            sendComplete(c.listId, c.id);
+            if (pomoData && pomoData[c.list]) pomoData[c.list].tasks = pomoData[c.list].tasks.filter(t => t.id !== c.id);
+        });
+        saveState();
     }
 
     // ID で完了を送り、GAS の返事 {"ok":true} を確かめる
@@ -554,6 +655,31 @@
     // 初回起動で合言葉が未保存なら入力欄を出す
     if (!getKey()) showKeyPanel();
     updateCycleInfo();
+
+    // 保存した進行状態があれば、続きから再開する（定例は戻さず、周回数も増やさない）
+    (function restore() {
+        const s = loadState();
+        if (!s) return;
+        inCycle = true;
+        cycleDate = s.date;
+        currentSlotIndex = s.slot;
+        currentPhaseIndex = s.phase;
+        phaseEndsAt = typeof s.endsAt === "number" ? s.endsAt : null;
+        standbySince = typeof s.standbySince === "number" ? s.standbySince : null;
+        checkedTasks = Array.isArray(s.checked) ? s.checked.filter(c => c && c.id) : [];
+        renderPhaseUI();
+        tick();          // 閉じていた間に過ぎた段階を進める
+        fetchTasks();    // タスクは Googleタスクから読み直す（6つのリストだけ。INBOX は読まない）
+        // ブラウザの決まりで、触るまで音が出ないので、最初のタップで今の段階の音を鳴らし直す
+        document.addEventListener('pointerdown', function resume() {
+            document.removeEventListener('pointerdown', resume);
+            initAudio(); applySound();
+        });
+    })();
+
+    setInterval(tick, 1000);
+    // 画面に戻ったら、すぐに時計を合わせる
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) tick(); });
 </script>
 </body>
 </html>
