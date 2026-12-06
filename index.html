@@ -419,7 +419,9 @@
             const s = JSON.parse(localStorage.getItem(STATE_STORAGE) || "null");
             if (!s || s.date !== todayStr()) { localStorage.removeItem(STATE_STORAGE); return null; } // 日付が変わったら捨てる
             const okPhase = (s.phase >= -1 && s.phase < phases.length) || s.phase === 98 || s.phase === 99;
-            if (!Number.isInteger(s.slot) || s.slot < 0 || s.slot >= slotKeys.length || !okPhase) return null;
+            // レビュー・休息のときは、ポモ④を終えたあとなので slot が 4 になる
+            const maxSlot = (s.phase === 98 || s.phase === 99) ? slotKeys.length : slotKeys.length - 1;
+            if (!Number.isInteger(s.slot) || s.slot < 0 || s.slot > maxSlot || !okPhase) return null;
             return s;
         } catch (e) { return null; }
     }
