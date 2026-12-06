@@ -39,9 +39,16 @@
         body.forest-mode .content-area { background: #344e41; border-color: #588157; }
         
         .task-item { border-bottom: 1px solid #2a2a2b; font-size: 20px; }
-        .task-label { display: flex; align-items: center; width: 100%; padding: 15px 10px; cursor: pointer; }
-        .task-item input[type="checkbox"] { width: 30px; height: 30px; margin-right: 15px; flex-shrink: 0; cursor: pointer; }
+        .task-label { display: flex; align-items: flex-start; width: 100%; padding: 15px 10px; cursor: pointer; box-sizing: border-box; }
+        .task-item input[type="checkbox"] { width: 30px; height: 30px; margin: 0 15px 0 0; flex-shrink: 0; cursor: pointer; }
         body.forest-mode .task-item { border-bottom-color: #4a6b53; }
+        /* タイトル（太字）と、その周にやること（小さく灰色）を2段で表示 */
+        .task-text { display: flex; flex-direction: column; min-width: 0; padding-top: 2px; }
+        .task-title { font-weight: bold; overflow-wrap: anywhere; }
+        .task-cycle-note { font-size: 14px; color: #999; margin-top: 6px; line-height: 1.4; overflow-wrap: anywhere; }
+        body.forest-mode .task-cycle-note { color: #c8d5b9; }
+        /* 本日 ◯周目 */
+        #cycle-info { font-size: 13px; color: #888; min-height: 1.2em; }
 
         .footer-action { flex-shrink: 0; padding-bottom: 10px; width: 100%; }
         .footer-action.active { display: block; }
@@ -80,6 +87,7 @@
 
 <div class="container">
     <div class="header-info">
+        <div id="cycle-info"></div>
         <div id="target-slot-name">READY</div>
         <div id="phase-name">ROPE</div>
         <div id="timer">00:00</div>
@@ -142,6 +150,50 @@
         saveKey(v);
         hideKeyPanel();
         setSyncStatus("合言葉を保存しました");
+    }
+
+    // --- 周回数（その日の何周目か。ブラウザに { 日付, 周回数 } で保存） ---
+    // 中断して再読み込みした場合も、次の出陣で1つ増える（時間は巻き戻らない、という運用）
+    const CYCLE_STORAGE = "rope_cycle";
+    function todayStr() {
+        const d = new Date();
+        return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    }
+    function loadCycle() {
+        try {
+            const c = JSON.parse(localStorage.getItem(CYCLE_STORAGE) || "null");
+            if (c && c.date === todayStr() && Number.isInteger(c.count) && c.count > 0) return c.count;
+        } catch (e) {}
+        return 0; // 今日はまだ出陣していない（日付が変わったら 0 に戻る）
+    }
+    function saveCycle(n) {
+        try { localStorage.setItem(CYCLE_STORAGE, JSON.stringify({ date: todayStr(), count: n })); } catch (e) {}
+    }
+    let cycleCount = loadCycle();
+    function updateCycleInfo() {
+        document.getElementById('cycle-info').textContent = cycleCount > 0 ? `本日 ${cycleCount}周目` : "";
+    }
+    // 周の始まりの出陣で呼ぶ
+    function startNewCycle() {
+        cycleCount = loadCycle() + 1;
+        saveCycle(cycleCount);
+        updateCycleInfo();
+    }
+
+    // --- 周回で変わる定例：メモから今の周回に当てはまる行を探す ---
+    // 「N周目：」が一致すればその行。なければ「N周目以降：」のうち N が今の周回以下で最大の行。
+    // 全角数字・全角/半角コロン・前後の空白は同じものとして読む。当てはまらなければ空文字。
+    function cycleNoteFor(notes, n) {
+        if (!notes || !n) return "";
+        let exact = null, best = null, bestN = 0;
+        for (const line of String(notes).split(/\r?\n/)) {
+            const m = line.match(/^\s*([0-9０-９]+)\s*周目(以降)?\s*[：:]\s*(.*?)\s*$/);
+            if (!m || !m[3]) continue;
+            const k = parseInt(m[1].replace(/[０-９]/g, c => String.fromCharCode(c.charCodeAt(0) - 0xFEE0)), 10);
+            if (!m[2]) { if (k === n && exact === null) exact = m[3]; }
+            else if (k <= n && k > bestN) { bestN = k; best = m[3]; }
+        }
+        return exact !== null ? exact : (best || "");
     }
 
     // --- 小さな状態表示（警告ダイアログは出さない） ---
@@ -298,10 +350,33 @@
             main.innerHTML += '<div style="color:#444; padding:20px; text-align:center;">（任務なし）</div>';
             return;
         }
+        // タイトルとメモは「ただの文字」として入れる（記号で画面が崩れないように）
         data.tasks.forEach(task => {
             const div = document.createElement('div');
             div.className = "task-item";
-            div.innerHTML = `<label class="task-label"><input type="checkbox" class="task-check" data-id="${task.id}" data-list="${listKey}"><span>${task.title}</span></label>`;
+            const label = document.createElement('label');
+            label.className = "task-label";
+            const cb = document.createElement('input');
+            cb.type = "checkbox";
+            cb.className = "task-check";
+            cb.setAttribute('data-id', task.id);
+            cb.setAttribute('data-list', listKey);
+            const text = document.createElement('span');
+            text.className = "task-text";
+            const title = document.createElement('span');
+            title.className = "task-title";
+            title.textContent = task.title || "";
+            text.appendChild(title);
+            const note = cycleNoteFor(task.notes, cycleCount);
+            if (note) {
+                const noteEl = document.createElement('span');
+                noteEl.className = "task-cycle-note";
+                noteEl.textContent = "↳ " + note;
+                text.appendChild(noteEl);
+            }
+            label.appendChild(cb);
+            label.appendChild(text);
+            div.appendChild(label);
             main.appendChild(div);
         });
     }
@@ -325,6 +400,7 @@
                 if (resetResult === "error") setSyncStatus("⚠ 定例を戻せず");
                 else if (resetResult > 0) setSyncStatus(`↺ 定例 ${resetResult}件を戻しました`);
             }
+            startNewCycle();
             startNextPhase();
             return;
         }
@@ -466,6 +542,7 @@
 
     // 初回起動で合言葉が未保存なら入力欄を出す
     if (!getKey()) showKeyPanel();
+    updateCycleInfo();
 </script>
 </body>
 </html>
