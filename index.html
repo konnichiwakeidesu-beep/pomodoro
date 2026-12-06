@@ -153,9 +153,11 @@
     }
 
     function showKeyPanel(msg) {
+        const panel = document.getElementById('key-panel');
         document.getElementById('key-panel-msg').textContent = msg || "合言葉を入れてください。";
-        document.getElementById('key-input').value = "";
-        document.getElementById('key-panel').classList.add('active');
+        // もう出ているときは、入力中の文字を消さない（返事が何件か続けて届くことがあるため）
+        if (!panel.classList.contains('active')) document.getElementById('key-input').value = "";
+        panel.classList.add('active');
     }
     function hideKeyPanel() { document.getElementById('key-panel').classList.remove('active'); }
     function toggleKeyPanel() {
@@ -169,6 +171,7 @@
         saveKey(v);
         hideKeyPanel();
         setSyncStatus("合言葉を保存しました");
+        retryPending(); // 合言葉の違いで送れなかった完了を、すぐ送り直す
     }
 
     // --- 周回数（その日の何周目か。ブラウザに { 日付, 周回数 } で保存） ---
